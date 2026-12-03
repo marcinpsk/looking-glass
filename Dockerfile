@@ -25,7 +25,7 @@ COPY webui ./webui
 COPY --from=buf-builder /opt/protobuf/lookingglass ./protobuf/lookingglass
 RUN pnpm --dir webui run build
 
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS go-builder
 ENV CGO_ENABLED=0 \
     GOFLAGS=-buildvcs=false \
     GOMODCACHE=/go/pkg/mod \
