@@ -116,6 +116,7 @@ VRF info: (vrf in name/id, vrf out name/id)
   2 192.0.2.1 [AS 64500] 1 msec 1 msec *
   3 * * *
   4 one.one.one.one (1.1.1.1) 8 msec 8 msec 8 msec
+  5 198.51.100.7 !H  *  ?
 `
 
 // TestTextFSMParserCiscoIOSTraceroute covers the multi-probe-per-line
@@ -133,8 +134,8 @@ func TestTextFSMParserCiscoIOSTraceroute(t *testing.T) {
 	if tp.Target != "1.1.1.1" {
 		t.Errorf("Target = %q, want 1.1.1.1", tp.Target)
 	}
-	if got := len(tp.Hops); got != 4 {
-		t.Fatalf("len(Hops) = %d, want 4", got)
+	if got := len(tp.Hops); got != 5 {
+		t.Fatalf("len(Hops) = %d, want 5", got)
 	}
 	// Hop 1 — three resolved probes, same IP. The sample's RTTs
 	// are all "0 msec" (the first hop's transmit-to-LAN latency
@@ -168,6 +169,18 @@ func TestTextFSMParserCiscoIOSTraceroute(t *testing.T) {
 	if tp.Hops[3].Probes[0].Ip != "1.1.1.1" ||
 		tp.Hops[3].Probes[0].Hostname != "one.one.one.one" {
 		t.Errorf("hop4 probe0: %+v", tp.Hops[3].Probes[0])
+	}
+	// Hop 5: a code replaces the RTT of a reply: each reply has the hop address and its code.
+	if got := len(tp.Hops[4].Probes); got != 3 {
+		t.Fatalf("hop5: %v, want 3 probes", tp.Hops[4].Probes)
+	}
+	for i, want := range []struct {
+		ip   string
+		anns []string
+	}{{"198.51.100.7", []string{"!H"}}, {"", nil}, {"198.51.100.7", []string{"?"}}} {
+		if p := tp.Hops[4].Probes[i]; p.Ip != want.ip || p.RttMs != 0 || !slices.Equal(p.Annotations, want.anns) {
+			t.Errorf("hop5 probe%d: %+v, want ip %q and annotations %q", i, p, want.ip, want.anns)
+		}
 	}
 }
 
