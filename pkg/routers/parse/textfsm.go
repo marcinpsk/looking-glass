@@ -965,12 +965,14 @@ func projectProbes(rec map[string]interface{}) []*pb.TracerouteProbe {
 	}
 	if sawNumbered {
 		// Trim trailing fully-empty slots so timeouts at the tail of a
-		// hop don't materialise as synthetic empty probes.
+		// hop don't materialise as synthetic empty probes. A template sets
+		// lostN for a probe that the output prints as lost, so that slot stays.
 		for len(probes) > 0 {
 			n := len(probes) - 1
 			last := probes[n]
 			if last.Ip == "" && last.Hostname == "" && rawRTTs[n] == "" && last.Asn == 0 &&
-				len(last.MplsLabels) == 0 && len(last.Annotations) == 0 && last.Mtu == 0 {
+				len(last.MplsLabels) == 0 && len(last.Annotations) == 0 && last.Mtu == 0 &&
+				recString(rec, "lost"+strconv.Itoa(n+1)) == "" {
 				probes = probes[:n]
 				rawRTTs = rawRTTs[:n]
 				continue
