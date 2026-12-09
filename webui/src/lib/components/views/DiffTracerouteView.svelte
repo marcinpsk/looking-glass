@@ -5,7 +5,8 @@
 		annotationTooltip,
 		formatMplsDetail,
 		formatMplsShort,
-		formatMplsWire
+		formatMplsWire,
+		groupHopBranches
 	} from '$lib/traceroute';
 
 	interface Props {
@@ -14,49 +15,50 @@
 	}
 	let { oldTp, newTp }: Props = $props();
 
+	interface HopLine {
+		label: string;
+		asn: number;
+		mpls: Pb.MPLSLabel[];
+		rtts: string;
+		title: string;
+	}
+
+	interface HopSide {
+		key: string;
+		lines: HopLine[];
+	}
+
 	interface DiffHop {
 		ttl: number;
-		old?: Pb.TracerouteHop;
-		new?: Pb.TracerouteHop;
+		old?: HopSide;
+		new?: HopSide;
 		status: 'added' | 'removed' | 'changed' | 'unchanged';
 	}
 
-	function hopDiffKey(hop: Pb.TracerouteHop): string {
-		return hop.probes
-			.map(
-				(p) =>
-					`${p.ip}-${p.asn}-${formatMplsWire(p.mplsLabels)}-${p.annotations.join(',')}-${p.mtu}-${p.rttMs}`
-			)
+	/** One line per responder with its RTTs, then one '*' line for the lost probes. */
+	function hopSide(hop: Pb.TracerouteHop): HopSide {
+		const g = groupHopBranches(hop.probes);
+		const lines: HopLine[] = g.branches.map((b) => ({
+			label: b.hostname && b.hostname !== b.ip ? b.hostname : b.ip || b.hostname,
+			asn: b.asn,
+			mpls: b.mplsLabels,
+			rtts: b.rtts.map((r) => [float32(r.rttMs) + ' ms', ...r.annotations].join(' ')).join(' '),
+			title: b.rtts.flatMap((r) => r.annotations.map(annotationTooltip)).join(', ')
+		}));
+		if (g.lostCount > 0 || lines.length === 0) {
+			const stars = Array.from({ length: Math.max(g.lostCount, 1) }, () => '*').join(' ');
+			lines.push({ label: '*', asn: 0, mpls: [], rtts: stars, title: '' });
+		}
+		// RTT and probe order change on each run, so the key leaves them out.
+		const key = g.branches
+			.map((b) => {
+				const anns = [...new Set(b.rtts.flatMap((r) => r.annotations))].sort().join(',');
+				return [b.ip, b.hostname, b.asn, formatMplsWire(b.mplsLabels), b.mtu, anns].join('-');
+			})
+			.sort()
+			.concat(`mtu-${g.hopMtu}`)
 			.join('|');
-	}
-
-	function resolveProbeDisplay(probes: readonly Pb.TracerouteProbe[]) {
-		let lastIp = '';
-		let lastHost = '';
-		let lastAsn = 0;
-		let lastMpls: Pb.MPLSLabel[] = [];
-		return probes.map((p) => {
-			if (!p.ip && !p.hostname && p.rttMs <= 0) {
-				return { isReply: false, label: '*', asn: 0, mpls: [] as Pb.MPLSLabel[], probe: p };
-			}
-			let ip = p.ip;
-			let host = p.hostname;
-			let asn = p.asn;
-			let mpls = p.mplsLabels;
-			if (!ip && !host) {
-				ip = lastIp;
-				host = lastHost;
-				if (asn === 0) asn = lastAsn;
-				if (mpls.length === 0) mpls = lastMpls;
-			} else {
-				lastIp = ip;
-				lastHost = host;
-				lastAsn = asn;
-				lastMpls = mpls;
-			}
-			const label = host && host !== ip ? host : ip || host || '*';
-			return { isReply: true, label, asn, mpls, probe: p };
-		});
+		return { key, lines };
 	}
 
 	const maxTtl = $derived(
@@ -76,14 +78,16 @@
 			const n = newMap.get(ttl);
 			if (!o && !n) continue;
 
-			if (o && !n) arr.push({ ttl, old: o, status: 'removed' });
-			else if (!o && n) arr.push({ ttl, new: n, status: 'added' });
+			if (o && !n) arr.push({ ttl, old: hopSide(o), status: 'removed' });
+			else if (!o && n) arr.push({ ttl, new: hopSide(n), status: 'added' });
 			else if (o && n) {
+				const old = hopSide(o);
+				const cur = hopSide(n);
 				arr.push({
 					ttl,
-					old: o,
-					new: n,
-					status: hopDiffKey(o) === hopDiffKey(n) ? 'unchanged' : 'changed'
+					old,
+					new: cur,
+					status: old.key === cur.key ? 'unchanged' : 'changed'
 				});
 			}
 		}
@@ -106,6 +110,34 @@
 
 	const visibleRows = $derived(changesOnly ? rows.filter((r) => r.status !== 'unchanged') : rows);
 </script>
+
+{#snippet hosts(lines: HopLine[])}
+	<div class="flex flex-col">
+		{#each lines as l, i (i)}
+			<span class="flex items-center gap-1">
+				<span>{l.label}</span>
+				{#if l.asn > 0}
+					<span class="opacity-75">AS{l.asn}</span>
+				{/if}
+				{#if l.mpls.length > 0}
+					<span
+						class="rounded px-1 text-[10px]"
+						style="background-color: color-mix(in oklab, var(--color-info) 16%, transparent); color: var(--color-info);"
+						title={formatMplsDetail(l.mpls)}
+					>
+						MPLS {formatMplsShort(l.mpls)}
+					</span>
+				{/if}
+			</span>
+		{/each}
+	</div>
+{/snippet}
+
+{#snippet rtts(lines: HopLine[])}
+	{#each lines as l, i (i)}
+		<span title={l.title || undefined}>{l.rtts}</span>
+	{/each}
+{/snippet}
 
 <div
 	class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-1.5 font-mono text-xs"
@@ -163,7 +195,7 @@
 			{/if}
 			{#each visibleRows as r (r.ttl)}
 				<tr
-					class="border-t"
+					class="border-t *:align-top"
 					style="border-color: var(--color-border); background-color: {r.status === 'added'
 						? 'color-mix(in oklab, var(--color-success) 10%, transparent)'
 						: r.status === 'removed'
@@ -185,91 +217,25 @@
 						{/if}
 					</td>
 					<td class="px-3 py-1.5 whitespace-nowrap opacity-70">
-						{#if r.old}
-							<div class="flex flex-col">
-								{#each resolveProbeDisplay(r.old.probes) as item, i (i)}
-									{#if item.isReply}
-										<span class="flex items-center gap-1">
-											<span>{item.label}</span>
-											{#if item.asn > 0}
-												<span class="opacity-75">AS{item.asn}</span>
-											{/if}
-											{#if item.mpls.length > 0}
-												<span
-													class="rounded px-1 text-[10px]"
-													style="background-color: color-mix(in oklab, var(--color-info) 16%, transparent); color: var(--color-info);"
-													title={formatMplsDetail(item.mpls)}
-												>
-													MPLS {formatMplsShort(item.mpls)}
-												</span>
-											{/if}
-										</span>
-									{:else}
-										<span>*</span>
-									{/if}
-								{/each}
-							</div>
-						{/if}
+						{#if r.old}{@render hosts(r.old.lines)}{/if}
 					</td>
 					<td class="px-3 py-1.5 whitespace-nowrap">
-						{#if r.new}
-							<div class="flex flex-col">
-								{#each resolveProbeDisplay(r.new.probes) as item, i (i)}
-									{#if item.isReply}
-										<span class="flex items-center gap-1">
-											<span>{item.label}</span>
-											{#if item.asn > 0}
-												<span class="opacity-75">AS{item.asn}</span>
-											{/if}
-											{#if item.mpls.length > 0}
-												<span
-													class="rounded px-1 text-[10px]"
-													style="background-color: color-mix(in oklab, var(--color-info) 16%, transparent); color: var(--color-info);"
-													title={formatMplsDetail(item.mpls)}
-												>
-													MPLS {formatMplsShort(item.mpls)}
-												</span>
-											{/if}
-										</span>
-									{:else}
-										<span>*</span>
-									{/if}
-								{/each}
-							</div>
-						{/if}
+						{#if r.new}{@render hosts(r.new.lines)}{/if}
 					</td>
 					<td class="px-3 py-1.5 text-right whitespace-nowrap">
-						{#if r.status === 'changed'}
-							<div class="flex flex-col items-end line-through opacity-50">
-								{#each r.old?.probes || [] as p, i (i)}
-									<span>
-										{p.ip || p.rttMs > 0
-											? float32(p.rttMs) + ' ms'
-											: '*'}{#if p.annotations.length > 0}
-											{p.annotations.join(' ')}{/if}
-									</span>
-								{/each}
-							</div>
-							<div class="flex flex-col items-end text-(--color-success)">
-								{#each r.new?.probes || [] as p, i (i)}
-									<span title={p.annotations.map(annotationTooltip).join(', ')}>
-										{p.ip || p.rttMs > 0
-											? float32(p.rttMs) + ' ms'
-											: '*'}{#if p.annotations.length > 0}
-											{p.annotations.join(' ')}{/if}
-									</span>
-								{/each}
+						{#if r.old && r.new && r.status === 'changed'}
+							<!-- Side by side: each line is level with its responder in the old or new host column. -->
+							<div class="flex items-start justify-end gap-4">
+								<div class="flex flex-col items-end line-through opacity-50">
+									{@render rtts(r.old.lines)}
+								</div>
+								<div class="flex flex-col items-end text-(--color-success)">
+									{@render rtts(r.new.lines)}
+								</div>
 							</div>
 						{:else}
 							<div class="flex flex-col items-end">
-								{#each (r.new || r.old)?.probes || [] as p, i (i)}
-									<span title={p.annotations.map(annotationTooltip).join(', ')}>
-										{p.ip || p.rttMs > 0
-											? float32(p.rttMs) + ' ms'
-											: '*'}{#if p.annotations.length > 0}
-											{p.annotations.join(' ')}{/if}
-									</span>
-								{/each}
+								{@render rtts((r.new ?? r.old)?.lines ?? [])}
 							</div>
 						{/if}
 					</td>
