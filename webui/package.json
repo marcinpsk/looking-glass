@@ -20,14 +20,14 @@
 		"@connectrpc/connect": "^2.3.2",
 		"@connectrpc/connect-web": "^2.3.2",
 		"@lucide/svelte": "^1.89.0",
-		"@sentry/svelte": "^11.24.0",
+		"@sentry/svelte": "^11.25.0",
 		"diff": "^9.0.0"
 	},
 	"devDependencies": {
 		"@eslint/compat": "^2.1.1",
 		"@eslint/js": "^10.0.1",
 		"@sveltejs/adapter-static": "^4.0.1",
-		"@sveltejs/kit": "^3.5.1",
+		"@sveltejs/kit": "^3.5.2",
 		"@sveltejs/load-config": "^0.2.3",
 		"@sveltejs/vite-plugin-svelte": "^7.3.3",
 		"@tailwindcss/forms": "^0.5.11",
