@@ -339,12 +339,6 @@ func TestTextFSMParserCiscoIOSTraceroute(t *testing.T) {
 
 // TestTextFSMTracerouteMarkerOnlySlots checks that lostN or codeN alone declares a probe slot.
 func TestTextFSMTracerouteMarkerOnlySlots(t *testing.T) {
-	tmp := t.TempDir()
-	tfsmDir := filepath.Join(tmp, "textfsm")
-	if err := os.MkdirAll(tfsmDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	const tplName = "test_marker_only_slots"
 	const tplBody = `Value ttl (\d+)
 Value ip1 ([\d.]+)
 Value rtt_ms1 (\d+)
@@ -356,6 +350,48 @@ Start
 
 EOF
 `
+	checkCustomTracerouteHop(t, tplBody, "1 192.0.2.1 1 msec * !H\n", []*pb.TracerouteProbe{
+		{Ip: "192.0.2.1", RttMs: 1},
+		{},
+		{Ip: "192.0.2.1", Annotations: []string{"!H"}},
+	})
+}
+
+// TestTextFSMTracerouteReplyKeepsItsOwnMeta checks that a reply without an address inherits only the values it did not print.
+func TestTextFSMTracerouteReplyKeepsItsOwnMeta(t *testing.T) {
+	const tplBody = `Value ttl (\d+)
+Value ip1 ([\d.]+)
+Value meta1 (\[AS \d+\] <MPLS:[^>]*>)
+Value rtt_ms1 (\d+)
+Value asn2 (\d+)
+Value code2 (![A-Z])
+Value meta3 (<MPLS:[^>]*>)
+Value code3 (![A-Z])
+
+Start
+  ^\s*${ttl}\s+${ip1}\s+${meta1}\s+${rtt_ms1}\s+msec\s+${asn2}\s+${code2}\s+${meta3}\s+${code3}\s*$$ -> Record
+
+EOF
+`
+	const hop = "1 192.0.2.1 [AS 64500] <MPLS:L=16,E=0,S=1,T=1> 1 msec 64501 !H <MPLS:L=17,E=0,S=1,T=1> !N\n"
+	first := []*pb.MPLSLabel{{Label: 16, BottomOfStack: true, Ttl: 1}}
+	third := []*pb.MPLSLabel{{Label: 17, BottomOfStack: true, Ttl: 1}}
+	checkCustomTracerouteHop(t, tplBody, hop, []*pb.TracerouteProbe{
+		{Ip: "192.0.2.1", RttMs: 1, Asn: 64500, MplsLabels: first},
+		{Ip: "192.0.2.1", Asn: 64501, MplsLabels: first, Annotations: []string{"!H"}},
+		{Ip: "192.0.2.1", Asn: 64500, MplsLabels: third, Annotations: []string{"!N"}},
+	})
+}
+
+// checkCustomTracerouteHop parses the output of one hop with an operator template and compares its probes.
+func checkCustomTracerouteHop(t *testing.T, tplBody, output string, want []*pb.TracerouteProbe) {
+	t.Helper()
+	tmp := t.TempDir()
+	tfsmDir := filepath.Join(tmp, "textfsm")
+	if err := os.MkdirAll(tfsmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const tplName = "test_custom_traceroute"
 	if err := os.WriteFile(filepath.Join(tfsmDir, tplName+".textfsm"), []byte(tplBody), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -363,15 +399,10 @@ EOF
 	templateCache.Delete(tplName)
 	t.Cleanup(func() { templateCache.Delete(tplName) })
 
-	res := TextFSMParser{}.Parse(OpTraceroute, []byte("1 192.0.2.1 1 msec * !H\n"), Config{Template: tplName})
+	res := TextFSMParser{}.Parse(OpTraceroute, []byte(output), Config{Template: tplName})
 	tp, ok := res.Payload.(*pb.TracerouteParsed)
 	if !ok || len(tp.Hops) != 1 {
 		t.Fatalf("result = %+v, want 1 hop", res)
-	}
-	want := []*pb.TracerouteProbe{
-		{Ip: "192.0.2.1", RttMs: 1},
-		{},
-		{Ip: "192.0.2.1", Annotations: []string{"!H"}},
 	}
 	if !slices.EqualFunc(tp.Hops[0].Probes, want, func(a, b *pb.TracerouteProbe) bool { return proto.Equal(a, b) }) {
 		t.Errorf("probes = %v, want %v", tp.Hops[0].Probes, want)

@@ -969,8 +969,7 @@ func projectProbes(rec map[string]interface{}) []*pb.TracerouteProbe {
 			probe.Annotations = append(probe.Annotations, code)
 			// A code such as "!H" is a reply: the router prints its address only once on the line.
 			if rawIP == "" && rawHost == "" && responder != nil {
-				probe.Ip, probe.Hostname, probe.Asn = responder.Ip, responder.Hostname, responder.Asn
-				probe.MplsLabels = cloneMPLSLabels(responder.MplsLabels)
+				inheritResponder(probe, responder)
 			}
 		}
 		if rawIP != "" || rawHost != "" {
