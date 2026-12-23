@@ -50,14 +50,16 @@
 			const stars = Array.from({ length: Math.max(g.lostCount, 1) }, () => '*').join(' ');
 			lines.push({ label: '*', asn: 0, mpls: [], rtts: stars, title: '' });
 		}
+		// traceroute --mtu prints an MTU only at the first probe of a hop, so it is compared for the hop.
+		const mtus = [...new Set(hop.probes.map((p) => p.mtu).filter((m) => m > 0))].sort();
 		// RTT and probe order change on each run, so the key leaves them out.
 		const key = g.branches
 			.map((b) => {
 				const anns = [...new Set(b.rtts.flatMap((r) => r.annotations))].sort().join(',');
-				return [b.ip, b.hostname, b.asn, formatMplsWire(b.mplsLabels), b.mtu, anns].join('-');
+				return [b.ip, b.hostname, b.asn, formatMplsWire(b.mplsLabels), anns].join('-');
 			})
 			.sort()
-			.concat(`mtu-${g.hopMtu}`)
+			.concat(`mtu-${mtus.join(',')}`)
 			.join('|');
 		return { key, lines, allTimedOut: g.allTimedOut };
 	}

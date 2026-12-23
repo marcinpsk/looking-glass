@@ -14,6 +14,7 @@ const traceroute = (hops: JsonObject[]) =>
 const a = (rttMs: number): JsonObject => ({ ip: '192.0.2.1', hostname: 'rtr-a.example', rttMs });
 const b = (rttMs: number): JsonObject => ({ ip: '192.0.2.5', hostname: '192.0.2.5', rttMs });
 const lost: JsonObject = { ip: '', hostname: '', rttMs: 0 };
+const mtu = (probe: JsonObject, mtu: number): JsonObject => ({ ...probe, mtu });
 
 // Each argument is one hop: its TTL is its position.
 const trace = (...hops: JsonObject[][]) =>
@@ -157,6 +158,27 @@ describe('DiffTracerouteView', () => {
 	it('shows * as the host of an answer that has no responder', () => {
 		const rows = renderRows(trace([{ rttMs: 1.5 }]), trace([{ rttMs: 1.5 }]));
 		expect(rows).toEqual([['1', '', '*', '*', '1.5 ms']]);
+	});
+
+	// traceroute --mtu prints a new MTU once, at the first probe of the hop.
+	it.each([
+		['another router answers first', [mtu(a(1), 1400), b(2)], [mtu(b(1), 1400), a(2)], ''],
+		[
+			'the MTUs come in another order',
+			[mtu(a(1), 1500), mtu(b(2), 1400)],
+			[mtu(b(1), 1400), mtu(a(2), 1500)],
+			''
+		],
+		['the first probe is lost', [mtu(a(1), 1400), a(2)], [mtu(lost, 1400), a(2)], ''],
+		[
+			'a later MTU is different',
+			[mtu(a(1), 1500), mtu(a(2), 1400)],
+			[mtu(a(1), 1500), mtu(a(2), 1300)],
+			'~'
+		],
+		['the MTU of a lost probe is different', [mtu(lost, 1500)], [mtu(lost, 1400)], '~']
+	])('compares the MTUs of a hop when %s', (_, oldHop, newHop, diff) => {
+		expect(renderRows(trace(oldHop), trace(newHop))[0][1]).toBe(diff);
 	});
 
 	it('puts the RTTs of each responder on the line of that responder', () => {
