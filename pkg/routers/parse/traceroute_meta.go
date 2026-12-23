@@ -137,3 +137,15 @@ func cloneMPLSLabels(in []*pb.MPLSLabel) []*pb.MPLSLabel {
 	}
 	return out
 }
+
+// inheritResponder gives a reply without an address the responder printed before it.
+// An ASN or a label stack that the reply printed itself stays.
+func inheritResponder(probe, responder *pb.TracerouteProbe) {
+	probe.Ip, probe.Hostname = responder.Ip, responder.Hostname
+	if probe.Asn == 0 {
+		probe.Asn = responder.Asn
+	}
+	if len(probe.MplsLabels) == 0 {
+		probe.MplsLabels = cloneMPLSLabels(responder.MplsLabels)
+	}
+}

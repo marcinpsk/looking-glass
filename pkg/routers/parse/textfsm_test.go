@@ -3358,3 +3358,50 @@ func TestTextFSMParserTracerouteProbesKeepMPLSLabels(t *testing.T) {
 		}
 	}
 }
+
+// A template can capture an ASN or labels for a probe that prints no address: the probe keeps them.
+func TestTextFSMParserTracerouteProbesKeepTheirOwnMeta(t *testing.T) {
+	tmp := t.TempDir()
+	tfsmDir := filepath.Join(tmp, "textfsm")
+	if err := os.MkdirAll(tfsmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const tplName = "test_probe_own_meta"
+	const tplBody = `Value ttl (\d+)
+Value ip1 ([\d.]+)
+Value meta1 (\[AS \d+\] <MPLS:[^>]*>)
+Value rtt_ms1 (\d+)
+Value asn2 (\d+)
+Value rtt_ms2 (\d+)
+Value meta3 (<MPLS:[^>]*>)
+Value rtt_ms3 (\d+)
+
+Start
+  ^\s*${ttl}\s+${ip1}\s+${meta1}\s+${rtt_ms1}\s+ms\s+${asn2}\s+${rtt_ms2}\s+ms\s+${meta3}\s+${rtt_ms3}\s+ms\s*$$ -> Record
+
+EOF
+`
+	if err := os.WriteFile(filepath.Join(tfsmDir, tplName+".textfsm"), []byte(tplBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ROUTER_DIR", tmp)
+	templateCache.Delete(tplName)
+	t.Cleanup(func() { templateCache.Delete(tplName) })
+
+	const out = "1 192.0.2.1 [AS 64500] <MPLS:L=16,E=0,S=1,T=1> 1 ms 64501 2 ms <MPLS:L=17,E=0,S=1,T=1> 3 ms\n"
+	r := TextFSMParser{}.Parse(OpTraceroute, []byte(out), Config{Template: tplName})
+	tp, ok := r.Payload.(*pb.TracerouteParsed)
+	if !ok || len(tp.Hops) != 1 {
+		t.Fatalf("result = %+v, want 1 hop", r)
+	}
+	first := []*pb.MPLSLabel{{Label: 16, BottomOfStack: true, Ttl: 1}}
+	third := []*pb.MPLSLabel{{Label: 17, BottomOfStack: true, Ttl: 1}}
+	want := []*pb.TracerouteProbe{
+		{Ip: "192.0.2.1", RttMs: 1, Asn: 64500, MplsLabels: first},
+		{Ip: "192.0.2.1", RttMs: 2, Asn: 64501, MplsLabels: first},
+		{Ip: "192.0.2.1", RttMs: 3, Asn: 64500, MplsLabels: third},
+	}
+	if !slices.EqualFunc(tp.Hops[0].Probes, want, func(a, b *pb.TracerouteProbe) bool { return proto.Equal(a, b) }) {
+		t.Errorf("probes = %v, want %v", tp.Hops[0].Probes, want)
+	}
+}

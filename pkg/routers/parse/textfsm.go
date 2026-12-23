@@ -967,8 +967,7 @@ func projectProbes(rec map[string]interface{}) []*pb.TracerouteProbe {
 			responder = probe
 		} else if rawRTT != "" && responder != nil {
 			// The router prints the responder only once: an answer without its own address is from the last one printed.
-			probe.Ip, probe.Hostname, probe.Asn = responder.Ip, responder.Hostname, responder.Asn
-			probe.MplsLabels = cloneMPLSLabels(responder.MplsLabels)
+			inheritResponder(probe, responder)
 		}
 		probes = append(probes, probe)
 	}
