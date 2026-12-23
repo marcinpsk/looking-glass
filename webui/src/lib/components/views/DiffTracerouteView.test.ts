@@ -154,6 +154,11 @@ describe('DiffTracerouteView', () => {
 		expect(container.querySelectorAll('tbody tr')).toHaveLength(5);
 	});
 
+	it('shows * as the host of an answer that has no responder', () => {
+		const rows = renderRows(trace([{ rttMs: 1.5 }]), trace([{ rttMs: 1.5 }]));
+		expect(rows).toEqual([['1', '', '*', '*', '1.5 ms']]);
+	});
+
 	it('puts the RTTs of each responder on the line of that responder', () => {
 		const rows = renderRows(trace([a(1), a(2), b(3)]), trace([a(1), a(2), b(3)]));
 		expect(rows).toEqual([

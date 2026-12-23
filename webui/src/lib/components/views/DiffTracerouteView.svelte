@@ -40,7 +40,7 @@
 	function hopSide(hop: Pb.TracerouteHop): HopSide {
 		const g = groupHopBranches(hop.probes);
 		const lines: HopLine[] = g.branches.map((b) => ({
-			label: b.hostname && b.hostname !== b.ip ? b.hostname : b.ip || b.hostname,
+			label: b.hostname && b.hostname !== b.ip ? b.hostname : b.ip || b.hostname || '*',
 			asn: b.asn,
 			mpls: b.mplsLabels,
 			rtts: b.rtts.map((r) => [float32(r.rttMs) + ' ms', ...r.annotations].join(' ')).join(' '),
