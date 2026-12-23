@@ -939,7 +939,9 @@ func projectProbes(rec map[string]interface{}) []*pb.TracerouteProbe {
 		suffix := strconv.Itoa(i)
 		if !columnDeclared(rec, "ip"+suffix) &&
 			!columnDeclared(rec, "rtt_ms"+suffix) &&
-			!columnDeclared(rec, "hostname"+suffix) {
+			!columnDeclared(rec, "hostname"+suffix) &&
+			!columnDeclared(rec, "lost"+suffix) &&
+			!columnDeclared(rec, "code"+suffix) {
 			break
 		}
 		sawNumbered = true

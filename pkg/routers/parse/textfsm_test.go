@@ -337,6 +337,47 @@ func TestTextFSMParserCiscoIOSTraceroute(t *testing.T) {
 	}
 }
 
+// TestTextFSMTracerouteMarkerOnlySlots checks that lostN or codeN alone declares a probe slot.
+func TestTextFSMTracerouteMarkerOnlySlots(t *testing.T) {
+	tmp := t.TempDir()
+	tfsmDir := filepath.Join(tmp, "textfsm")
+	if err := os.MkdirAll(tfsmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const tplName = "test_marker_only_slots"
+	const tplBody = `Value ttl (\d+)
+Value ip1 ([\d.]+)
+Value rtt_ms1 (\d+)
+Value lost2 (\*)
+Value code3 (![A-Z])
+
+Start
+  ^\s*${ttl}\s+${ip1}\s+${rtt_ms1}\s+msec\s+${lost2}\s+${code3}\s*$$ -> Record
+
+EOF
+`
+	if err := os.WriteFile(filepath.Join(tfsmDir, tplName+".textfsm"), []byte(tplBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ROUTER_DIR", tmp)
+	templateCache.Delete(tplName)
+	t.Cleanup(func() { templateCache.Delete(tplName) })
+
+	res := TextFSMParser{}.Parse(OpTraceroute, []byte("1 192.0.2.1 1 msec * !H\n"), Config{Template: tplName})
+	tp, ok := res.Payload.(*pb.TracerouteParsed)
+	if !ok || len(tp.Hops) != 1 {
+		t.Fatalf("result = %+v, want 1 hop", res)
+	}
+	want := []*pb.TracerouteProbe{
+		{Ip: "192.0.2.1", RttMs: 1},
+		{},
+		{Ip: "192.0.2.1", Annotations: []string{"!H"}},
+	}
+	if !slices.EqualFunc(tp.Hops[0].Probes, want, func(a, b *pb.TracerouteProbe) bool { return proto.Equal(a, b) }) {
+		t.Errorf("probes = %v, want %v", tp.Hops[0].Probes, want)
+	}
+}
+
 const juniperPingSample = `PING 1.1.1.1 (1.1.1.1): 56 data bytes
 !!!!!
 --- 1.1.1.1 ping statistics ---
