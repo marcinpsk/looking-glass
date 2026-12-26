@@ -269,6 +269,7 @@ VRF info: (vrf in name/id, vrf out name/id)
   2 192.0.2.1 [AS 64500] 1 msec 1 msec *
   3 * * *
   4 one.one.one.one (1.1.1.1) 8 msec 8 msec 8 msec
+  5 198.51.100.7 !H  *  ?
 `
 
 // TestTextFSMParserCiscoIOSTraceroute covers the multi-probe-per-line
@@ -286,8 +287,8 @@ func TestTextFSMParserCiscoIOSTraceroute(t *testing.T) {
 	if tp.Target != "1.1.1.1" {
 		t.Errorf("Target = %q, want 1.1.1.1", tp.Target)
 	}
-	if got := len(tp.Hops); got != 4 {
-		t.Fatalf("len(Hops) = %d, want 4", got)
+	if got := len(tp.Hops); got != 5 {
+		t.Fatalf("len(Hops) = %d, want 5", got)
 	}
 	// Hop 1 — three resolved probes, same IP. The sample's RTTs
 	// are all "0 msec" (the first hop's transmit-to-LAN latency
@@ -300,17 +301,16 @@ func TestTextFSMParserCiscoIOSTraceroute(t *testing.T) {
 		t.Errorf("hop1 probe0: %+v", tp.Hops[0].Probes[0])
 	}
 
-	// Hop 2 — two probes (the third was a timeout slot and
-	// trimmed). Carries an [AS 64500] annotation in slot 1.
-	if got := len(tp.Hops[1].Probes); got != 2 {
-		t.Errorf("hop2: probes = %d, want 2 (trailing timeout trimmed)", got)
+	// Hop 2: three probes, the third lost. Carries an [AS 64500] annotation in slot 1.
+	if got := len(tp.Hops[1].Probes); got != 3 {
+		t.Errorf("hop2: probes = %d, want 3 (trailing lost probe kept)", got)
 	}
 	if tp.Hops[1].Probes[0].Asn != 64500 {
 		t.Errorf("hop2 probe0 asn = %d, want 64500", tp.Hops[1].Probes[0].Asn)
 	}
-	// Hop 3 — pure star; one synthetic empty probe.
-	if got := len(tp.Hops[2].Probes); got != 1 {
-		t.Errorf("hop3: probes = %d, want 1 (synthetic empty)", got)
+	// Hop 3: pure star, one empty probe for each lost probe.
+	if got := len(tp.Hops[2].Probes); got != 3 {
+		t.Errorf("hop3: probes = %d, want 3 (lost probes)", got)
 	}
 	if tp.Hops[2].Probes[0].Ip != "" || tp.Hops[2].Probes[0].RttMs != 0 {
 		t.Errorf("hop3 probe0 should be empty: %+v", tp.Hops[2].Probes[0])
@@ -322,6 +322,90 @@ func TestTextFSMParserCiscoIOSTraceroute(t *testing.T) {
 	if tp.Hops[3].Probes[0].Ip != "1.1.1.1" ||
 		tp.Hops[3].Probes[0].Hostname != "one.one.one.one" {
 		t.Errorf("hop4 probe0: %+v", tp.Hops[3].Probes[0])
+	}
+	// Hop 5: a code replaces the RTT of a reply: each reply has the hop address and its code.
+	if got := len(tp.Hops[4].Probes); got != 3 {
+		t.Fatalf("hop5: %v, want 3 probes", tp.Hops[4].Probes)
+	}
+	for i, want := range []struct {
+		ip   string
+		anns []string
+	}{{"198.51.100.7", []string{"!H"}}, {"", nil}, {"198.51.100.7", []string{"?"}}} {
+		if p := tp.Hops[4].Probes[i]; p.Ip != want.ip || p.RttMs != 0 || !slices.Equal(p.Annotations, want.anns) {
+			t.Errorf("hop5 probe%d: %+v, want ip %q and annotations %q", i, p, want.ip, want.anns)
+		}
+	}
+}
+
+// TestTextFSMTracerouteMarkerOnlySlots checks that lostN or codeN alone declares a probe slot.
+func TestTextFSMTracerouteMarkerOnlySlots(t *testing.T) {
+	const tplBody = `Value ttl (\d+)
+Value ip1 ([\d.]+)
+Value rtt_ms1 (\d+)
+Value lost2 (\*)
+Value code3 (![A-Z])
+
+Start
+  ^\s*${ttl}\s+${ip1}\s+${rtt_ms1}\s+msec\s+${lost2}\s+${code3}\s*$$ -> Record
+
+EOF
+`
+	checkCustomTracerouteHop(t, tplBody, "1 192.0.2.1 1 msec * !H\n", []*pb.TracerouteProbe{
+		{Ip: "192.0.2.1", RttMs: 1},
+		{},
+		{Ip: "192.0.2.1", Annotations: []string{"!H"}},
+	})
+}
+
+// TestTextFSMTracerouteReplyKeepsItsOwnMeta checks that a reply without an address inherits only the values it did not print.
+func TestTextFSMTracerouteReplyKeepsItsOwnMeta(t *testing.T) {
+	const tplBody = `Value ttl (\d+)
+Value ip1 ([\d.]+)
+Value meta1 (\[AS \d+\] <MPLS:[^>]*>)
+Value rtt_ms1 (\d+)
+Value asn2 (\d+)
+Value code2 (![A-Z])
+Value meta3 (<MPLS:[^>]*>)
+Value code3 (![A-Z])
+
+Start
+  ^\s*${ttl}\s+${ip1}\s+${meta1}\s+${rtt_ms1}\s+msec\s+${asn2}\s+${code2}\s+${meta3}\s+${code3}\s*$$ -> Record
+
+EOF
+`
+	const hop = "1 192.0.2.1 [AS 64500] <MPLS:L=16,E=0,S=1,T=1> 1 msec 64501 !H <MPLS:L=17,E=0,S=1,T=1> !N\n"
+	first := []*pb.MPLSLabel{{Label: 16, BottomOfStack: true, Ttl: 1}}
+	third := []*pb.MPLSLabel{{Label: 17, BottomOfStack: true, Ttl: 1}}
+	checkCustomTracerouteHop(t, tplBody, hop, []*pb.TracerouteProbe{
+		{Ip: "192.0.2.1", RttMs: 1, Asn: 64500, MplsLabels: first},
+		{Ip: "192.0.2.1", Asn: 64501, MplsLabels: first, Annotations: []string{"!H"}},
+		{Ip: "192.0.2.1", Asn: 64500, MplsLabels: third, Annotations: []string{"!N"}},
+	})
+}
+
+// checkCustomTracerouteHop parses the output of one hop with an operator template and compares its probes.
+func checkCustomTracerouteHop(t *testing.T, tplBody, output string, want []*pb.TracerouteProbe) {
+	t.Helper()
+	tmp := t.TempDir()
+	tfsmDir := filepath.Join(tmp, "textfsm")
+	if err := os.MkdirAll(tfsmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const tplName = "test_custom_traceroute"
+	if err := os.WriteFile(filepath.Join(tfsmDir, tplName+".textfsm"), []byte(tplBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ROUTER_DIR", tmp)
+	templateCache.Delete(tplName)
+	t.Cleanup(func() { templateCache.Delete(tplName) })
+
+	res := TextFSMParser{}.Parse(OpTraceroute, []byte(output), Config{Template: tplName})
+	tp, ok := res.Payload.(*pb.TracerouteParsed)
+	if !ok || len(tp.Hops) != 1 {
+		t.Fatalf("result = %+v, want 1 hop", res)
+	}
+	if !slices.EqualFunc(tp.Hops[0].Probes, want, func(a, b *pb.TracerouteProbe) bool { return proto.Equal(a, b) }) {
+		t.Errorf("probes = %v, want %v", tp.Hops[0].Probes, want)
 	}
 }
 
@@ -452,8 +536,8 @@ var juniperTracerouteLostProbeSamples = []struct {
 		hops: []string{
 			"1: rtr-a.example 192.0.2.1 /0 192.0.2.1/3.284 /1.683",
 			"2: rtr-b.example 192.0.2.5 192.0.2.5/0.61 /0 /0.39",
-			"3: rtr-c.example 192.0.2.9 192.0.2.9/0.627 /0.565",
-			"4: - - /0",
+			"3: rtr-c.example 192.0.2.9 192.0.2.9/0.627 /0.565 /0",
+			"4: - - /0 /0 /0",
 		},
 	},
 	{
@@ -465,7 +549,7 @@ var juniperTracerouteLostProbeSamples = []struct {
 		hops: []string{
 			"1:  192.0.2.1 /0 192.0.2.1/3.284 /1.683",
 			"2:  192.0.2.5 /0 /0 192.0.2.5/0.39",
-			"3:  2001:db8::9 /0 2001:db8::9/0.627",
+			"3:  2001:db8::9 /0 2001:db8::9/0.627 /0",
 		},
 	},
 	{
@@ -495,6 +579,7 @@ var juniperTracerouteLostProbeSamples = []struct {
  1  rtr-a.example (192.0.2.1)  0.571 ms !N  0.547 ms !N  0.532 ms !N
  2  192.0.2.5  1.1 ms !H *  0.9 ms !H
  3  * rtr-c.example (192.0.2.9)  2.1 ms !X  2.2 ms !X
+ 4  192.0.2.17  1.4 ms !N * *
 `,
 		target: "192.0.2.9",
 		source: "192.0.2.2",
@@ -502,6 +587,7 @@ var juniperTracerouteLostProbeSamples = []struct {
 			"1: rtr-a.example 192.0.2.1 192.0.2.1/0.571 /0.547 /0.532",
 			"2:  192.0.2.5 192.0.2.5/1.1 /0 /0.9",
 			"3: rtr-c.example 192.0.2.9 /0 192.0.2.9/2.1 /2.2",
+			"4:  192.0.2.17 192.0.2.17/1.4 /0 /0",
 		},
 	},
 	{
@@ -668,9 +754,9 @@ func TestTextFSMParserJuniperTraceroute(t *testing.T) {
 		tp.Hops[0].Probes[0].Ip != "10.0.0.254" {
 		t.Errorf("hop1 probe0: %+v", tp.Hops[0].Probes[0])
 	}
-	// Hop 3 — pure star, single synthetic empty probe.
-	if got := len(tp.Hops[2].Probes); got != 1 {
-		t.Errorf("hop3: probes = %d, want 1", got)
+	// Hop 3: pure star, one empty probe for each lost probe.
+	if got := len(tp.Hops[2].Probes); got != 3 {
+		t.Errorf("hop3: probes = %d, want 3", got)
 	}
 	if tp.Hops[2].Probes[0].Ip != "" {
 		t.Errorf("hop3 probe0 should be empty: %+v", tp.Hops[2].Probes[0])

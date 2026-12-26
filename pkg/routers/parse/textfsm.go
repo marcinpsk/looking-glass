@@ -933,12 +933,15 @@ func tfsmTracerouteResult(records []map[string]interface{}) Result {
 func projectProbes(rec map[string]interface{}) []*pb.TracerouteProbe {
 	var probes []*pb.TracerouteProbe
 	var rawRTTs []string
+	var responder *pb.TracerouteProbe
 	sawNumbered := false
 	for i := 1; i <= 9; i++ {
 		suffix := strconv.Itoa(i)
 		if !columnDeclared(rec, "ip"+suffix) &&
 			!columnDeclared(rec, "rtt_ms"+suffix) &&
-			!columnDeclared(rec, "hostname"+suffix) {
+			!columnDeclared(rec, "hostname"+suffix) &&
+			!columnDeclared(rec, "lost"+suffix) &&
+			!columnDeclared(rec, "code"+suffix) {
 			break
 		}
 		sawNumbered = true
@@ -953,7 +956,7 @@ func projectProbes(rec map[string]interface{}) []*pb.TracerouteProbe {
 		}
 		anns := parseProbeAnnotations(recString(rec, "ann"+suffix))
 		mtu := recUint32(rec, "mtu"+suffix)
-		probes = append(probes, &pb.TracerouteProbe{
+		probe := &pb.TracerouteProbe{
 			Ip:          rawIP,
 			Hostname:    rawHost,
 			RttMs:       recFloat32(rec, "rtt_ms"+suffix),
@@ -961,16 +964,29 @@ func projectProbes(rec map[string]interface{}) []*pb.TracerouteProbe {
 			MplsLabels:  labels,
 			Annotations: anns,
 			Mtu:         mtu,
-		})
+		}
+		if code := recString(rec, "code"+suffix); code != "" {
+			probe.Annotations = append(probe.Annotations, code)
+			// A code such as "!H" is a reply: the router prints its address only once on the line.
+			if rawIP == "" && rawHost == "" && responder != nil {
+				inheritResponder(probe, responder)
+			}
+		}
+		if rawIP != "" || rawHost != "" {
+			responder = probe
+		}
+		probes = append(probes, probe)
 	}
 	if sawNumbered {
 		// Trim trailing fully-empty slots so timeouts at the tail of a
-		// hop don't materialise as synthetic empty probes.
+		// hop don't materialise as synthetic empty probes. A template sets
+		// lostN for a probe that the output prints as lost, so that slot stays.
 		for len(probes) > 0 {
 			n := len(probes) - 1
 			last := probes[n]
 			if last.Ip == "" && last.Hostname == "" && rawRTTs[n] == "" && last.Asn == 0 &&
-				len(last.MplsLabels) == 0 && len(last.Annotations) == 0 && last.Mtu == 0 {
+				len(last.MplsLabels) == 0 && len(last.Annotations) == 0 && last.Mtu == 0 &&
+				recString(rec, "lost"+strconv.Itoa(n+1)) == "" {
 				probes = probes[:n]
 				rawRTTs = rawRTTs[:n]
 				continue
